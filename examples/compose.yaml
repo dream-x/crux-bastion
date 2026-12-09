@@ -1,0 +1,23 @@
+services:
+  agents:
+    build: .
+    container_name: agents
+    restart: unless-stopped
+    volumes:
+      - ../bin/lab:/usr/local/bin/lab:ro
+      - ../tmux/lab.tmux.conf:/etc/tmux.conf:ro
+      - ./projects:/workspace
+      - ./exchange:/exchange
+      # agent logins and history survive rebuilds
+      - claude_config:/home/node/.claude
+      - codex_config:/home/node/.codex
+      - copilot_config:/home/node/.copilot
+      - gemini_config:/home/node/.gemini
+      - qwen_config:/home/node/.qwen
+
+volumes:
+  claude_config:
+  codex_config:
+  copilot_config:
+  gemini_config:
+  qwen_config:

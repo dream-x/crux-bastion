@@ -85,8 +85,16 @@ services:
 For [file transfer](#file-transfer) also mount the tmux bindings, the same way:
 
 ```yaml
-      - ./bin/lab.tmux.conf:/etc/tmux.conf:ro
+      - ./tmux/lab.tmux.conf:/etc/tmux.conf:ro
 ```
+
+[`examples/Dockerfile`](examples/Dockerfile) and [`examples/compose.yaml`](examples/compose.yaml)
+build a ready container: tmux, Go, Rust, Node, Python with `uv`, `gh`, `trz`/`tsz` and the
+`claude`, `codex`, `copilot`, `gemini` and `qwen` CLIs. `docker compose -f examples/compose.yaml up -d --build`
+starts it. Everything is installed at build time at its latest version, and
+[`examples/update.sh`](examples/update.sh) rebuilds with fresh versions and recreates the container —
+run it by hand or from cron. Sessions end with the container, so update between tasks. Agent CLIs must be installed without `--omit=optional` or `--ignore-scripts`, otherwise
+their native binary is missing and the command dies with `exec format error`.
 
 Updating `lab` later is `scp` plus `docker restart <container>` — see [Gotchas](#gotchas) for why
 the restart is not optional.
