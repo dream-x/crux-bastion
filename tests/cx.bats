@@ -174,6 +174,26 @@ nomosh_path() {
 	[ "$(stub_log)" = "mosh bastion-host -- lab-host attach 'two words'" ]
 }
 
+@test "mosh runs without the alternate screen, so lab-host's verdict stays readable" {
+	# mosh carries no exit code, so the "lab-host: …" line is the only report; on the
+	# alternate screen mosh would wipe it on exit
+	need_tool script
+	mkdir -p "$BATS_TEST_TMPDIR/envbin"
+	cat >"$BATS_TEST_TMPDIR/envbin/mosh" <<'STUB'
+#!/bin/sh
+printf '%s\n' "${MOSH_NO_TERM_INIT-unset}" >>"$STUB_LOG"
+STUB
+	chmod +x "$BATS_TEST_TMPDIR/envbin/mosh"
+	PATH="$BATS_TEST_TMPDIR/envbin:$PATH" run cx_tty 'cx omp'
+	[ "$status" -eq 0 ]
+	[ "$(stub_log)" = "1" ]
+
+	# a value the user chose is left alone
+	stub_reset
+	MOSH_NO_TERM_INIT=0 PATH="$BATS_TEST_TMPDIR/envbin:$PATH" run cx_tty 'cx omp'
+	[ "$(stub_log)" = "0" ]
+}
+
 @test "a normal exit from mosh does not re-attach over ssh" {
 	need_tool script
 	run cx_tty 'cx omp'
@@ -340,20 +360,34 @@ b]" ]
 	# as a separate command
 	run cx_fish '__cx_remote attach (printf "foo\n" | string collect -N) bar'
 	[ "$status" -eq 0 ]
-	# one line, three words: the newline is gone and no second command appeared
-	[ "${#lines[@]}" -eq 1 ]
-	[ "$output" = "lab-host attach foo bar" ]
+	# the newline is kept, inside the quotes: three words, no second command
+	[ "$output" = "lab-host attach 'foo
+' bar" ]
 	run split_remote "$output"
-	[ "$output" = "[attach][foo][bar]" ]
+	[ "$output" = "[attach][foo
+][bar]" ]
 }
 
-@test "an argument of nothing but newlines does not duplicate the command" {
+@test "an argument of nothing but newlines arrives intact, the command once" {
 	# command substitution in fish tore such an argument into two elements, and the
-	# remote shell got one and the same command twice
-	run cx_fish '__cx_remote run pi (printf "\n" | string collect -N)'
+	# remote shell got one and the same command twice; it also must not shrink to ''
+	run cx_fish '__cx_remote run pi (printf "\n\n" | string collect -N)'
 	[ "$status" -eq 0 ]
-	[ "${#lines[@]}" -eq 1 ]
-	[ "$output" = "lab-host run pi ''" ]
+	[ "$output" = "lab-host run pi '
+
+'" ]
+	run split_remote "$output"
+	[ "$output" = "[run][pi][
+
+]" ]
+}
+
+@test "trailing newlines and quotes survive together" {
+	run cx_fish '__cx_remote run pi (printf "it'"'"'s\n" | string collect -N)'
+	[ "$status" -eq 0 ]
+	run split_remote "$output"
+	[ "$output" = "[run][pi][it's
+]" ]
 }
 
 @test "a plain argument is not quoted, so the command stays readable" {
@@ -408,6 +442,19 @@ b]" ]
 	CX_TRANSPORT=tssh STUB_RC=3 run cx_tty 'cx omp'
 	[ "$status" -eq 3 ]
 	[ "$(stub_log)" = "tssh --udp -t bastion-host 'lab-host omp'" ]
+}
+
+@test "a docker exec failure over tssh is passed through, not retried" {
+	# 125-127 come from `docker exec` on the far side (lab missing from the container,
+	# say): a second try over ssh would only print the same error twice
+	need_tool script
+	for rc in 125 126 127; do
+		stub_reset
+		# -N tells bats the code is expected (127 would warn of a missing command)
+		CX_TRANSPORT=tssh STUB_RC=$rc run "-$rc" cx_tty 'cx omp'
+		[ "$status" -eq "$rc" ]
+		[ "$(stub_log)" = "tssh --udp -t bastion-host 'lab-host omp'" ]
+	done
 }
 
 @test "a failing tssh client falls back to ssh -t" {

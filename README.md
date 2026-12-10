@@ -4,9 +4,9 @@ Persistent terminal sessions for coding agents running in a container — reacha
 command from a laptop, tablet or phone, and surviving the network drops that kill plain `ssh`.
 
 ```console
-$ cx omp                    # attach or create a session running the agent
+$ cx claude                 # attach or create a session running the agent
 $ cx                        # numbered menu of live sessions
-$ cx run pi "2+2"           # one-shot query, clean stdout, real exit code
+$ cx run claude "2+2"       # one-shot query, clean stdout, real exit code
 4
 ```
 
@@ -90,8 +90,11 @@ For [file transfer](#file-transfer) also mount the tmux bindings, the same way:
 
 [`examples/Dockerfile`](examples/Dockerfile) and [`examples/compose.yaml`](examples/compose.yaml)
 build a ready container: tmux, Go, Rust, Node, Python with `uv`, `gh`, `trz`/`tsz` and the
-`claude`, `codex`, `copilot`, `gemini` and `qwen` CLIs. `docker compose -f examples/compose.yaml up -d --build`
-starts it. Everything is installed at build time at its latest version, and
+`claude`, `codex`, `copilot`, `gemini` and `qwen` CLIs, and set `LAB_AGENTS` to exactly those five.
+`docker compose -f examples/compose.yaml up -d --build` starts it. The agents run as `node`
+(uid 1000), and `examples/projects` and `examples/exchange` are mounted as `/workspace` and
+`/exchange`: they come with the clone, so they belong to you — if your uid on a Linux host is
+not 1000, `chown 1000 examples/projects examples/exchange` once, or the agents cannot write there. Everything is installed at build time at its latest version, and
 [`examples/update.sh`](examples/update.sh) rebuilds with fresh versions and recreates the container —
 run it by hand or from cron. Sessions end with the container, so update between tasks. Agent CLIs must be installed without `--omit=optional` or `--ignore-scripts`, otherwise
 their native binary is missing and the command dies with `exec format error`.
@@ -114,7 +117,9 @@ Everything is environment variables; there is no config file.
 | `LAB_DRY_RUN` | all | unset | print the command instead of running it |
 
 The defaults are plausible examples, not magic: any agent on `PATH` inside the container can be
-added to `LAB_AGENTS`, and a preset is just `tmux new -As <agent> -c <workdir> <agent>`.
+added to `LAB_AGENTS`, and a preset is just `tmux new -As <agent> -c <workdir> <agent>`. A one-shot
+`run` passes the request as `-p <text>`, the convention of claude, gemini, qwen, copilot and pi;
+codex, whose `-p` means `--profile`, gets `codex exec --skip-git-repo-check -- <text>` instead.
 
 `CX_HOST` belongs in your shell config, `LAB_CONTAINER` in the **host's** environment
 (`~/.zshenv` for non-interactive ssh), and `LAB_AGENTS` in the container's environment.
@@ -133,6 +138,7 @@ cx -- <args>              pass everything through untouched
 inside a session (tmux prefix, then):
 U                         upload files from your machine, their paths are typed into the prompt
 D                         a shell popup for `tsz <file>`, downloads to your machine
+                          (replaces tmux's default prefix + D, choose-client)
 ```
 
 Exit codes:
@@ -177,6 +183,8 @@ set -Ux CX_TRANSPORT tssh                    # fish, your machine
 Then, inside any `cx` session, **prefix + U** opens a popup and the client's file dialog;
 the files land in a fresh directory under `$LAB_UPLOAD_DIR`, and their paths are typed
 into the agent's prompt — without Enter, so you still decide what to say about them.
+A file whose name holds a control character (a newline, an escape) is kept but not typed:
+the pane takes keystrokes, so such a name would press Enter or keys of its own.
 **prefix + D** opens a shell popup in the pane's directory: `tsz <file>` sends a file to
 your machine, `exit` closes the popup.
 
@@ -232,14 +240,16 @@ answers for the pane under it, which is how `lab up` finds where to type.
 screen and its own status, so `kill nope` comes back as success. Route anything whose output or
 exit code matters over plain ssh, and keep mosh for interactive sessions. This also means a
 non-zero mosh exit only ever indicates a transport problem — which makes it a safe trigger for an
-ssh fallback, as long as the retried command is idempotent.
+ssh fallback, as long as the retried command is idempotent. And it wipes its screen on exit, the
+remote side's last words with it — so `cx` runs it with `MOSH_NO_TERM_INIT=1`, and a
+`lab-host: container 'agents' is not running` stays readable after mosh is gone.
 
 ## Development
 
 ```bash
 brew install bats-core shellcheck fish tmux
 
-bats tests                                        # 152 cases
+bats tests                                        # 165 cases
 LAB_SH=/bin/dash LAB_TESTS_STRICT=1 bats tests    # the shell the container actually uses
 shellcheck -s sh bin/* tests/stubs/*
 fish -n fish/cx.fish

@@ -166,10 +166,12 @@ teardown() {
 	[[ "$stderr" == *"must not start with -"* ]]
 	[ -z "$(stub_log)" ]
 
-	run --separate-stderr "${LAB_CMD[@]}" kill --help
-	[ "$status" -eq 2 ]
-	[[ "$stderr" == *"must not start with -"* ]]
-	[ -z "$(stub_log)" ]
+	# kill passes its target as `=name`, so a dash is harmless there: `--help` is just
+	# a session that does not exist
+	STUB_RC=1 run --separate-stderr "${LAB_CMD[@]}" kill --help
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"no such session: --help"* ]]
+	[ "$(stub_log)" = "tmux has-session -t =--help" ]
 }
 
 @test "empty session name exits 2" {
@@ -235,6 +237,40 @@ teardown() {
 	run --separate-stderr "${LAB_CMD[@]}" kill bad.name
 	[ "$status" -eq 2 ]
 	[[ "$stderr" == *"bad session name"* ]]
+
+	run --separate-stderr "${LAB_CMD[@]}" kill bad:name
+	[ "$status" -eq 2 ]
+	[[ "$stderr" == *"bad session name"* ]]
+
+	run --separate-stderr "${LAB_CMD[@]}" kill ""
+	[ "$status" -eq 2 ]
+	[[ "$stderr" == *"empty session name"* ]]
+}
+
+@test "kill takes a session made by hand, space in its name and all" {
+	# the menu opens such sessions, so kill has to be able to close them
+	LAB_DRY_RUN=1 run "${LAB_CMD[@]}" kill "my work"
+	[ "$status" -eq 0 ]
+	[ "$output" = "tmux kill-session -t '=my work'" ]
+}
+
+@test "kill does not pass a broken tmux off as a missing session" {
+	# a socket that refuses us is real trouble: tmux's own message goes through and the
+	# verdict is a failed check, not "no such session"
+	STUB_RC=1 STUB_ERR='error connecting to /tmp/tmux-1000/default (Permission denied)' \
+		run --separate-stderr "${LAB_CMD[@]}" kill foo
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"Permission denied"* ]]
+	[[ "$stderr" == *"cannot check session 'foo'"* ]]
+	[[ "$stderr" != *"no such session"* ]]
+	[ "$(stub_log)" = "tmux has-session -t =foo" ]
+}
+
+@test "kill with no tmux server at all is a missing session" {
+	STUB_RC=1 STUB_ERR='no server running on /tmp/tmux-1000/default' \
+		run --separate-stderr "${LAB_CMD[@]}" kill foo
+	[ "$status" -eq 1 ]
+	[[ "$stderr" == *"no such session: foo"* ]]
 }
 
 @test "ls asks tmux for the whole format, not just the name" {
@@ -557,9 +593,32 @@ tmux new -As main -c /workspace" ]
 	[ "$status" -eq 0 ]
 	[ "$output" = "claude -p '2 + 2'" ]
 
+}
+
+@test "run codex uses codex exec: its -p is --profile, not a prompt" {
 	LAB_DRY_RUN=1 run "${LAB_CMD[@]}" run codex "2 + 2"
 	[ "$status" -eq 0 ]
-	[ "$output" = "codex -p '2 + 2'" ]
+	[ "$output" = "codex exec --skip-git-repo-check -- '2 + 2'" ]
+
+	# a request that starts with a dash stays a request, behind the --
+	LAB_DRY_RUN=1 run "${LAB_CMD[@]}" run codex -v
+	[ "$status" -eq 0 ]
+	[ "$output" = "codex exec --skip-git-repo-check -- -v" ]
+}
+
+@test "the dry-run line quotes a single quote, so it stays unambiguous" {
+	LAB_DRY_RUN=1 run "${LAB_CMD[@]}" run claude "it's"
+	[ "$status" -eq 0 ]
+	[ "$output" = "claude -p 'it'\\''s'" ]
+}
+
+@test "the help keeps the agent line in its column, whatever the list" {
+	run "${LAB_CMD[@]}" --help
+	[[ "$output" == *"  lab claude|codex|omp     attach or create a session running that agent"* ]]
+
+	LAB_AGENTS='claude codex copilot gemini qwen' run "${LAB_CMD[@]}" --help
+	[[ "$output" == *"  lab claude|codex|copilot|gemini|qwen
+                           attach or create a session running that agent"* ]]
 }
 
 @test "run joins the request into a single prompt" {
@@ -631,6 +690,9 @@ up_stubs() {
 	cat >"$BATS_TEST_TMPDIR/upbin/trz" <<'STUB'
 #!/bin/sh
 printf 'trz %s\n' "$*" >>"$STUB_LOG"
+if [ -n "${LAB_TEST_RAW_NAME:-}" ]; then
+	printf 'data\n' >"$1/$LAB_TEST_RAW_NAME"
+fi
 if [ -n "${LAB_TEST_FILES:-}" ]; then
 	printf '%s\n' "$LAB_TEST_FILES" | while IFS= read -r f; do
 		printf 'data\n' >"$1/$f"
@@ -697,6 +759,28 @@ it's
 	[[ "$up_typed" == *"$up_dir/.hidden "* ]]
 	# no Enter and no newline: the user decides what the agent gets
 	[ "$(wc -l <"$STUB_LOG.keys")" -eq 6 ]
+}
+
+@test "a name with a control character is never typed: it would press keys" {
+	# send-keys -l delivers a newline as Enter: the prompt would be submitted half-typed
+	up_stubs
+	LAB_TEST_FILES=ok.txt LAB_TEST_RAW_NAME="evil
+name" run --separate-stderr "${LAB_CMD[@]}" up
+	[ "$status" -eq 1 ]
+	up_dir=$(ls -d "$LAB_UPLOAD_DIR"/*)
+	[ "$(sed -n 6p "$STUB_LOG.keys")" = "$up_dir/ok.txt " ]
+	[ "$(wc -l <"$STUB_LOG.keys")" -eq 6 ]
+	[[ "$stderr" == *"control characters was not typed, it is in $up_dir"* ]]
+	[ -e "$up_dir/evil
+name" ]
+}
+
+@test "an upload of nothing but such names types nothing and keeps the file" {
+	up_stubs
+	LAB_TEST_RAW_NAME="$(printf 'esc\033[2J')" run --separate-stderr "${LAB_CMD[@]}" up
+	[ "$status" -eq 1 ]
+	[ ! -e "$STUB_LOG.keys" ]
+	[ -n "$(ls -A "$LAB_UPLOAD_DIR"/*)" ]
 }
 
 @test "a cancelled upload types nothing and leaves no empty directory" {

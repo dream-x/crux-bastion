@@ -19,7 +19,7 @@
 # "lab-host: …" or "lab: …" line on stderr. The second caveat: mosh does not propagate the
 # remote command's code at all, so a meaningful exit code exists only in the ssh branches —
 # for one-shot commands and for calls without a terminal. Only sessions go over mosh (`cx`,
-# `cx attach`, `cx omp|pi|claude`), and they have no need for an exit code. A leading `--`
+# `cx attach`, `cx <agent>`), and they have no need for an exit code. A leading `--`
 # does not affect that division: the transport is chosen by the first word after it.
 #
 # CX_HOST — the ssh alias of the bastion host (bastion by default, defined in ~/.ssh/config).
@@ -47,7 +47,8 @@ usage:
   cx                       session menu on the bastion host, pick by number
   cx ls                    list sessions
   cx attach <name>         attach or create a session
-  cx omp|pi|claude         attach or create a session running that agent
+  cx <agent>               attach or create a session running that agent
+                           (the agents are LAB_AGENTS in the container, see cx -- --help)
   cx run <agent> <text>    one-shot request, no tmux, clean stdout
   cx kill <name>           kill a session
   cx -- --help             help of lab itself, from inside the container
@@ -74,17 +75,12 @@ function __cx_remote --description 'the command line for the remote shell: lab-h
     # the end of its own options.
     set -l cx_line lab-host
     for cx_arg in $argv
-        # Trailing newlines are stripped straight away: fish's command substitution does not
-        # carry them over, and an argument made of nothing but \n falls apart in it into two
-        # empty elements — and one and the same command travels to the remote shell twice.
-        # Newlines inside the argument are preserved as they are.
-        set -l cx_clean (string replace -r -- '\n+\z' '' $cx_arg | string collect)
-        if test -z "$cx_clean"
+        if test -z "$cx_arg"
             # an empty argument is an argument too, and it is obliged to arrive empty: the
             # general branch below would turn it into a lone space. The check comes first
             # also because `string match` with no strings would read stdin
             set cx_line "$cx_line ''"
-        else if string match -qr -- '\A[A-Za-z0-9_.,:@/+-][A-Za-z0-9_.,:=@/+-]*\z' $cx_clean
+        else if string match -qr -- '\A[A-Za-z0-9_.,:@/+-][A-Za-z0-9_.,:=@/+-]*\z' $cx_arg
             # The anchors are \A and \z specifically, not ^ and $: in PCRE `$` also matches
             # before a final newline, so "foo\n" passed for "no quoting needed" and travelled
             # raw — the remote shell saw a second command right after it.
@@ -97,19 +93,25 @@ function __cx_remote --description 'the command line for the remote shell: lab-h
             # before it ever reached lab-host. Inside a word `=` is harmless: the only thing
             # standing in command position is `lab-host` itself, so `LANG=C` will not turn
             # into an assignment and there is no reason to quote it.
-            set cx_line "$cx_line $cx_clean"
+            set cx_line "$cx_line $cx_arg"
         else
-            # the classic POSIX substitution: single quotes around it, and a single quote
-            # inside turns into '\'' — it survives any characters, including a newline
-            # (which `string collect` preserves, otherwise the argument would fall apart)
-            set cx_line "$cx_line '"(string replace --all -- "'" "'\\''" $cx_clean | string collect)"'"
+            # The classic POSIX substitution: single quotes around it, and a single quote
+            # inside turns into '\'' — it survives any characters, a newline included.
+            #
+            # The argument has to arrive byte for byte, trailing newlines too, and fish's
+            # command substitution trims those. So a sentinel `Z` rides at the end through
+            # the substitution, protecting them, and is then swapped for the closing quote:
+            # at no point does the value end in a newline that could be trimmed.
+            set -l cx_quoted (string replace --all -- "'" "'\\''" "$cx_arg"Z | string collect)
+            set cx_quoted (string replace -r -- 'Z\z' "'" $cx_quoted | string collect)
+            set cx_line "$cx_line '$cx_quoted"
         end
     end
     printf '%s\n' $cx_line
 end
 
 function cx --description 'agent sessions on the bastion host: mosh with a fallback to ssh'
-    # an empty CX_HOST does not count as set: the same semantics as ${LAB_CONTAINER:-claude}
+    # an empty CX_HOST does not count as set: the same semantics as ${LAB_CONTAINER:-agents}
     # in lab-host, otherwise ssh would get an empty host name and would complain in a way
     # nobody can make sense of
     set -l cx_host bastion
@@ -168,11 +170,15 @@ function cx --description 'agent sessions on the bastion host: mosh with a fallb
             # following the same POSIX quoting rules.
             tssh --udp -t $cx_host (__cx_remote $argv | string collect -a)
             set -l cx_rc $status
-            # Unlike mosh, tssh does pass the remote code through, so 1-4 are lab-host's
-            # own verdicts (tmux error, bad arguments, no container, no docker) and a
-            # second try over ssh would only print them twice. tssh's own failures — no
-            # tsshd on the host, the host unreachable — come back as 16 and up.
-            if test $cx_rc -le 4
+            # Unlike mosh, tssh does pass the remote code through. The codes the far side
+            # is known to produce are returned as they are, and a second try over ssh
+            # would only print the same error twice: 1-4 are lab-host's own verdicts
+            # (tmux error, bad arguments, no container, no docker), 125-127 come from
+            # `docker exec` itself (it failed, lab is not executable, lab is not in the
+            # container). Anything else is taken for a failure of tssh — no tsshd on the
+            # host, the host unreachable — and retried over ssh, which is safe because
+            # only idempotent attach-or-create reaches this branch.
+            if test $cx_rc -le 4; or contains -- $cx_rc 125 126 127
                 return $cx_rc
             end
             echo "cx: tssh exited $cx_rc, falling back to ssh" >&2
@@ -181,8 +187,16 @@ function cx --description 'agent sessions on the bastion host: mosh with a fallb
         end
     else if test $cx_session -eq 1; and test $cx_transport = mosh; and command -q mosh
         # the arguments go as a list: the mosh wrapper quotes them itself (shell_quote), so
-        # a second helping of quotes here would only break things
-        mosh $cx_host -- lab-host $argv
+        # a second helping of quotes here would only break things.
+        #
+        # MOSH_NO_TERM_INIT keeps mosh off the alternate screen. With it on, whatever the
+        # remote side printed last is wiped when mosh exits — and that is exactly where
+        # lab-host's verdicts land ("container is not running", "bad session name"): mosh
+        # carries no exit code, so that line is the only report the user gets. A value
+        # the user set on their own is respected.
+        set -l cx_no_init 1
+        set -q MOSH_NO_TERM_INIT; and set cx_no_init $MOSH_NO_TERM_INIT
+        MOSH_NO_TERM_INIT=$cx_no_init mosh $cx_host -- lab-host $argv
         set -l cx_rc $status
         if test $cx_rc -eq 0
             return 0

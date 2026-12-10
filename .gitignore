@@ -2,6 +2,12 @@
 .bats-*/
 *.tmp
 
+# the example stack's working directories: tracked as empty, their contents never
+examples/projects/*
+examples/exchange/*
+!examples/projects/.gitkeep
+!examples/exchange/.gitkeep
+
 # editor / OS
 .DS_Store
 .idea/

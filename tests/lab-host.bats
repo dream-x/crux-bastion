@@ -322,3 +322,14 @@ docker exec -i -e TERM=screen-256color agents lab --help" ]
 	[ -z "$output" ]
 	[[ "$stderr" == *"colima start"* ]]
 }
+
+@test "LAB_DRY_RUN quotes a single quote, so the line stays unambiguous" {
+	LAB_DRY_RUN=1 STUB_OUT=true run "${LABHOST_CMD[@]}" run pi "it's ok"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *" lab run pi 'it'\\''s ok'" ]]
+}
+
+@test "the help names the real default container" {
+	run "${LABHOST_CMD[@]}" --help
+	[[ "$output" == *"(default: agents)"* ]]
+}

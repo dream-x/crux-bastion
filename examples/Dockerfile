@@ -2,6 +2,9 @@
 # Works on arm64 and amd64. Build with: docker build -t crux-agents examples/
 FROM node:24-bookworm
 
+# update.sh prunes superseded images by this label, so it never touches other projects'
+LABEL org.crux-bastion.image=agents
+
 ARG GO_VERSION=latest
 # Changing REFRESH (update.sh passes the date) invalidates the layers below, so a rebuild
 # fetches the newest Go, Rust and agents instead of reusing cached ones.
@@ -28,11 +31,14 @@ RUN set -eu; echo "refresh ${REFRESH}"; \
     curl -fsSL "https://go.dev/dl/go${v#go}.linux-$(dpkg --print-architecture).tar.gz" | tar -C /usr/local -xz; \
     ln -s /usr/local/go/bin/go /usr/local/go/bin/gofmt /usr/local/bin/
 
-# Rust: system-wide, so every user gets the same toolchain.
+# Rust: system-wide, so every user gets the same toolchain. Owned by node, the user the
+# agents run as: cargo writes its registry and git caches into CARGO_HOME, so a
+# read-only one breaks `cargo build` at the first dependency, and rustup needs RUSTUP_HOME
+# to add a target or a component.
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
 RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path \
  && rustup component add rustfmt clippy rust-analyzer \
- && chmod -R a+rX /usr/local/rustup /usr/local/cargo
+ && chown -R node:node /usr/local/rustup /usr/local/cargo
 
 # uv for Python projects; trz/tsz for `lab up` file transfer.
 RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh \
@@ -49,7 +55,13 @@ RUN npm install -g \
       @github/copilot \
       @google/gemini-cli \
       @qwen-code/qwen-code \
- && npm cache clean --force
+ && npm cache clean --force \
+ && chown -R node:node /usr/local/lib/node_modules \
+ && chown node:node /usr/local/bin
+
+# The global npm tree belongs to node (and so does /usr/local/bin itself, where npm keeps
+# the command links, not the files in it): agents that update themselves can do it as the
+# user they run as. A self-update lasts until the next rebuild, update.sh brings fresh ones.
 
 # `lab` and /etc/tmux.conf are bind-mounted from the repo, see compose.yaml.
 USER node
