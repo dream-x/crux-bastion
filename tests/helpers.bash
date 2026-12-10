@@ -34,8 +34,8 @@ tty_run() {
 # An external tool without which a test checks nothing. Skipping is the default,
 # with LAB_TESTS_STRICT=1 it is a failure instead: a silent skip takes out a dozen
 # and a half tests at once (the whole of cx.bats without fish, every TTY branch
-# without script), and there is nobody to notice — the project has no CI. On a
-# developer machine a skip is more convenient, in the pre-commit check strict mode is.
+# without script), and nobody would notice. On a developer machine a skip is more
+# convenient; CI (.github/workflows/test.yml) always runs strict.
 need_tool() {
 	command -v "$1" >/dev/null 2>&1 && return 0
 	if [ -n "${LAB_TESTS_STRICT:-}" ]; then

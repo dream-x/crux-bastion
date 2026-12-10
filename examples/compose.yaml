@@ -1,5 +1,8 @@
 services:
   agents:
+    # Prebuilt for linux/arm64 (Colima on Apple Silicon) and linux/amd64, rebuilt weekly
+    # by .github/workflows/image.yml; `build` stays for a local build (update.sh --build).
+    image: ghcr.io/dream-x/crux-bastion/agents:latest
     build: .
     container_name: agents
     restart: unless-stopped

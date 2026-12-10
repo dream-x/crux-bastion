@@ -1,5 +1,8 @@
 # crux-bastion
 
+[![test](https://github.com/dream-x/crux-bastion/actions/workflows/test.yml/badge.svg)](https://github.com/dream-x/crux-bastion/actions/workflows/test.yml)
+[![image](https://github.com/dream-x/crux-bastion/actions/workflows/image.yml/badge.svg)](https://github.com/dream-x/crux-bastion/actions/workflows/image.yml)
+
 Persistent terminal sessions for coding agents running in a container — reachable with one
 command from a laptop, tablet or phone, and surviving the network drops that kill plain `ssh`.
 
@@ -91,12 +94,15 @@ For [file transfer](#file-transfer) also mount the tmux bindings, the same way:
 [`examples/Dockerfile`](examples/Dockerfile) and [`examples/compose.yaml`](examples/compose.yaml)
 build a ready container: tmux, Go, Rust, Node, Python with `uv`, `gh`, `trz`/`tsz` and the
 `claude`, `codex`, `copilot`, `gemini` and `qwen` CLIs, and set `LAB_AGENTS` to exactly those five.
-`docker compose -f examples/compose.yaml up -d --build` starts it. The agents run as `node`
+The image is prebuilt as `ghcr.io/dream-x/crux-bastion/agents` for `linux/arm64` (Colima on Apple
+Silicon) and `linux/amd64` (Linux hosts, Intel Macs): CI rebuilds it every Monday, smoke-tests it
+and keeps `latest` plus the four newest dated tags (`YYYYMMDD`).
+`docker compose -f examples/compose.yaml up -d` starts it; add `--build` to build locally instead. The agents run as `node`
 (uid 1000), and `examples/projects` and `examples/exchange` are mounted as `/workspace` and
 `/exchange`: they come with the clone, so they belong to you — if your uid on a Linux host is
 not 1000, `chown 1000 examples/projects examples/exchange` once, or the agents cannot write there. Everything is installed at build time at its latest version, and
-[`examples/update.sh`](examples/update.sh) rebuilds with fresh versions and recreates the container —
-run it by hand or from cron. Sessions end with the container, so update between tasks. Agent CLIs must be installed without `--omit=optional` or `--ignore-scripts`, otherwise
+[`examples/update.sh`](examples/update.sh) pulls the fresh image (or builds it with `--build`, or
+when the pull fails) and recreates the container — run it by hand or from cron. Sessions end with the container, so update between tasks. Agent CLIs must be installed without `--omit=optional` or `--ignore-scripts`, otherwise
 their native binary is missing and the command dies with `exec format error`.
 
 Updating `lab` later is `scp` plus `docker restart <container>` — see [Gotchas](#gotchas) for why
@@ -251,9 +257,13 @@ brew install bats-core shellcheck fish tmux
 
 bats tests                                        # 165 cases
 LAB_SH=/bin/dash LAB_TESTS_STRICT=1 bats tests    # the shell the container actually uses
-shellcheck -s sh bin/* tests/stubs/*
+shellcheck -s sh bin/* tests/stubs/* examples/*.sh
 fish -n fish/cx.fish
 ```
+
+CI runs all of it on Ubuntu and macOS for every push ([`test.yml`](.github/workflows/test.yml)),
+and [`image.yml`](.github/workflows/image.yml) builds the image natively on amd64 and arm64
+runners, runs [`examples/smoke-test.sh`](examples/smoke-test.sh) inside it and only then pushes.
 
 Tests never create sessions, touch Docker or wake an agent: `tests/stubs/` goes to the front of
 `PATH` and every external command is replaced by a stub that records its arguments.
