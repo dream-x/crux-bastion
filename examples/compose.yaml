@@ -1,11 +1,21 @@
 services:
   agents:
+    # Prebuilt for linux/arm64 (Colima on Apple Silicon) and linux/amd64, rebuilt weekly
+    # by .github/workflows/image.yml; `build` stays for a local build (update.sh --build).
+    image: ghcr.io/dream-x/crux-bastion/agents:latest
     build: .
     container_name: agents
     restart: unless-stopped
+    environment:
+      # the agents this image installs get `cx <agent>` presets and `cx run <agent>`
+      LAB_AGENTS: claude codex copilot gemini qwen
     volumes:
       - ../bin/lab:/usr/local/bin/lab:ro
       - ../tmux/lab.tmux.conf:/etc/tmux.conf:ro
+      # Both directories are in the repository (with a .gitkeep), so they belong to whoever
+      # cloned it. Left for docker to create, they come out root-owned on a Linux host and
+      # the node user (uid 1000) cannot write to them; with a host uid other than 1000,
+      # chown them to 1000 once.
       - ./projects:/workspace
       - ./exchange:/exchange
       # agent logins and history survive rebuilds

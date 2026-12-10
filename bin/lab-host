@@ -20,7 +20,7 @@
 # stderr — lab-host announces its own trouble with a "lab-host: …" line, and lab with a
 # "lab: …" line; an agent's code arrives silently.
 #
-# LAB_CONTAINER — the container name (claude by default).
+# LAB_CONTAINER — the container name (agents by default).
 # LAB_DRY_RUN=1 — print the command instead of running it; the container state is checked
 # all the same, otherwise a dry run would stay silent about a Colima that is down.
 
@@ -33,7 +33,7 @@ LAB_CONTAINER=${LAB_CONTAINER:-agents}
 
 usage() {
 	cat <<'EOF'
-lab-host — run lab inside the claude container on the container host
+lab-host — run lab inside the agent container on the container host
 
 usage:
   lab-host [args...]       pass args to lab in the container
@@ -42,7 +42,7 @@ usage:
 
 lab-host does not parse the lab grammar, see `lab-host -- --help` for it.
 
-environment: LAB_CONTAINER picks the container (default: claude)
+environment: LAB_CONTAINER picks the container (default: agents)
 exit codes: 0 and whatever lab returned, 3 container not running,
             4 docker unavailable (daemon down or no docker in PATH);
             lab run is transparent, so 3 and 4 from it may be the agent's own codes —
@@ -57,14 +57,18 @@ die() {
 
 # a string rendering of the command for LAB_DRY_RUN; an argument with spaces in it is
 # wrapped in single quotes, otherwise `run pi "2 + 2"` cannot be told from `run pi 2 + 2`
-# in the output.
-# A copy of the function of the same name from `lab`: the scripts live on different
+# in the output; one holding a single quote is quoted too, the quote turned into '\''.
+# A copy of lab_cmdline and lab_quote_always from `lab`: the scripts live on different
 # machines and cannot have a shared library.
 lh_cmdline() {
 	lh_line=
 	for lh_arg in "$@"; do
 		case $lh_arg in
-		*[[:space:]]*) lh_arg="'$lh_arg'" ;;
+		*[[:space:]\']*)
+			# the trailing `x` keeps trailing newlines out of reach of the substitution
+			lh_arg=$(printf '%sx' "$lh_arg" | sed "s/'/'\\\\''/g")
+			lh_arg="'${lh_arg%x}'"
+			;;
 		esac
 		if [ -z "$lh_line" ]; then
 			lh_line=$lh_arg

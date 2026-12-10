@@ -1,0 +1,52 @@
+name: test
+
+# The whole suite on both client platforms: macOS is where cx runs (BSD script(1),
+# bash 3.2 as /bin/sh), Linux is where lab-host and lab run. Every run is strict: a
+# missing tool fails the job instead of quietly skipping a dozen tests. A second pass
+# runs the scripts through dash, the shell the container actually uses.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      LAB_TESTS_STRICT: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bats shellcheck fish zsh tmux dash
+
+      - name: Install tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install bats-core shellcheck fish tmux dash
+
+      - name: Lint
+        run: |
+          shellcheck -s sh bin/* tests/stubs/* examples/*.sh
+          fish -n fish/cx.fish
+
+      - name: Tests, /bin/sh
+        run: bats tests
+
+      - name: Tests, dash
+        run: LAB_SH="$(command -v dash)" bats tests
