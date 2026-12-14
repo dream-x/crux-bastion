@@ -800,3 +800,55 @@ name" ]
 	[[ "$stderr" == *"trz exited 5, nothing typed into the pane"* ]]
 	[ -e "$(ls -d "$LAB_UPLOAD_DIR"/*)/half.bin" ]
 }
+
+@test "--version prints the version from the VERSION file" {
+	run "${LAB_CMD[@]}" --version
+	[ "$status" -eq 0 ]
+	[ "$output" = "lab $(cat "$BATS_TEST_DIRNAME/../VERSION")" ]
+	run "${LAB_CMD[@]}" --version extra
+	[ "$status" -eq 2 ]
+}
+
+@test "agents lists LAB_AGENTS one per line" {
+	run "${LAB_CMD[@]}" agents
+	[ "$status" -eq 0 ]
+	[ "$output" = "claude
+codex
+omp" ]
+	run "${LAB_CMD[@]}" agents extra
+	[ "$status" -eq 2 ]
+}
+
+@test "doctor passes when tmux, the workdir and every agent are there" {
+	# the stubs stand in for tmux and the agents; trz and tsz are absent, a warning only
+	LAB_WORKDIR="$BATS_TEST_TMPDIR" LAB_UPLOAD_DIR="$BATS_TEST_TMPDIR/up" STUB_RC=1 \
+		STUB_ERR='no server running on /tmp/x' run --separate-stderr "${LAB_CMD[@]}" doctor
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"ok    lab $(cat "$BATS_TEST_DIRNAME/../VERSION")"* ]]
+	[[ "$output" == *"ok    tmux server: no sessions yet"* ]]
+	[[ "$output" == *"ok    workdir: $BATS_TEST_TMPDIR"* ]]
+	[[ "$output" == *"ok    agent: omp"* ]]
+	[[ "$output" == *"ok    uploads: $BATS_TEST_TMPDIR/up"* ]]
+	[[ "$output" != *FAIL* ]]
+}
+
+@test "doctor fails on an agent that is not installed" {
+	LAB_AGENTS='claude nosuchagent' LAB_WORKDIR="$BATS_TEST_TMPDIR" \
+		run --separate-stderr "${LAB_CMD[@]}" doctor
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"FAIL  agent: nosuchagent is in LAB_AGENTS but not on PATH"* ]]
+}
+
+@test "doctor fails on a workdir it cannot write to" {
+	LAB_WORKDIR="$BATS_TEST_TMPDIR/missing" run --separate-stderr "${LAB_CMD[@]}" doctor
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"FAIL  workdir: $BATS_TEST_TMPDIR/missing is missing or not writable"* ]]
+}
+
+@test "doctor fails when the tmux server does not answer" {
+	LAB_WORKDIR="$BATS_TEST_TMPDIR" STUB_RC=1 \
+		STUB_ERR='error connecting to /tmp/tmux-1000/default (Permission denied)' \
+		run --separate-stderr "${LAB_CMD[@]}" doctor
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"FAIL  tmux server: does not answer"* ]]
+}

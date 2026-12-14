@@ -63,7 +63,14 @@ RUN npm install -g \
 # the command links, not the files in it): agents that update themselves can do it as the
 # user they run as. A self-update lasts until the next rebuild, update.sh brings fresh ones.
 
-# `lab` and /etc/tmux.conf are bind-mounted from the repo, see compose.yaml.
+# `lab` and the tmux bindings come from the repo, bind-mounted as directories (see
+# compose.yaml): /opt/crux/bin and /opt/crux/tmux. Directories, not single files: `git pull`
+# on the host replaces a file with a new one, and a mount of the old file would keep
+# showing the old contents until the container restarts — which ends every session.
+# A directory mount follows the new file at once.
+RUN ln -s /opt/crux/bin/lab /usr/local/bin/lab \
+ && printf 'source-file -q /opt/crux/tmux/lab.tmux.conf\n' >/etc/tmux.conf
+
 USER node
 WORKDIR /workspace
 CMD ["sleep", "infinity"]

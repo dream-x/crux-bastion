@@ -10,8 +10,10 @@ services:
       # the agents this image installs get `cx <agent>` presets and `cx run <agent>`
       LAB_AGENTS: claude codex copilot gemini qwen
     volumes:
-      - ../bin/lab:/usr/local/bin/lab:ro
-      - ../tmux/lab.tmux.conf:/etc/tmux.conf:ro
+      # whole directories, so a `git pull` on the host reaches the running container
+      # without a restart (see the Dockerfile); lab and the tmux bindings come from here
+      - ../bin:/opt/crux/bin:ro
+      - ../tmux:/opt/crux/tmux:ro
       # Both directories are in the repository (with a .gitkeep), so they belong to whoever
       # cloned it. Left for docker to create, they come out root-owned on a Linux host and
       # the node user (uid 1000) cannot write to them; with a host uid other than 1000,

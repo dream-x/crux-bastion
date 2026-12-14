@@ -1,0 +1,51 @@
+name: release
+
+# A `vX.Y.Z` tag is a release: the tests run once more on the tagged commit, the tag is
+# checked against VERSION (which cx, lab-host and lab carry, see tests/version.bats),
+# and the CHANGELOG section of that version becomes the GitHub release notes. The image
+# workflow runs on the same tag and adds the `X.Y.Z` image tag.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The tag matches VERSION
+        run: |
+          want="v$(cat VERSION)"
+          if [ "$GITHUB_REF_NAME" != "$want" ]; then
+            echo "::error::tag $GITHUB_REF_NAME, but VERSION says $want"
+            exit 1
+          fi
+
+      - name: Notes from the changelog
+        run: |
+          awk -v v="$(cat VERSION)" '$0 == "## " v { on = 1; next } /^## / { on = 0 } on' \
+            CHANGELOG.md >"$RUNNER_TEMP/notes.md"
+          if ! grep -q . "$RUNNER_TEMP/notes.md"; then
+            echo "::error::CHANGELOG.md has no section for $(cat VERSION)"
+            exit 1
+          fi
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag

@@ -52,61 +52,68 @@ killed client. They do **not** survive a container restart, a stopped Docker VM 
 | where | needs |
 |---|---|
 | your machine | `fish`, `ssh`; `mosh` or `tssh` recommended (that is what survives roaming and sleep) |
-| container host | `docker`, `mosh-server` or `tsshd` to match, ssh access |
+| container host | `docker`, `git`, `mosh-server` or `tsshd` to match, ssh access |
 | container | `tmux`, whichever agents you configure; `trz`/`tsz` for [file transfer](#file-transfer) |
 
-Tested on macOS clients and a Linux container. The host layer is written for a macOS host running
-Colima, but only in one place: the hint it prints when the Docker daemon is unreachable.
+Tested on macOS clients and a Linux container, on a macOS host with Colima and on a Linux host.
 
 ## Install
 
 ```bash
 git clone https://github.com/dream-x/crux-bastion.git ~/src/crux-bastion
+cd ~/src/crux-bastion
 
-# client
-ln -sfn ~/src/crux-bastion/fish/cx.fish ~/.config/fish/functions/cx.fish
-
-# container host
-scp ~/src/crux-bastion/bin/lab-host <host>:bin/lab-host
-ssh <host> 'chmod 0755 ~/bin/lab-host'
-
-# into the container: bind-mount the script so updates need no image rebuild
-ssh <host> 'mkdir -p ~/stack/bin'
-scp ~/src/crux-bastion/bin/lab <host>:stack/bin/lab
-ssh <host> 'chmod 0755 ~/stack/bin/lab'
+./install.sh client                 # links cx and its fish completions
+./install.sh host <host> --start    # clones the repo on the host, links ~/bin/lab-host,
+                                    # pulls the image and starts the container
+cx doctor                           # checks every link of the chain
 ```
 
-Add the mount to your compose file:
+`install.sh host` puts the repository at `~/crux-bastion` on the host and checks out the release
+this checkout is on (or `main`; `--ref` picks another). The container mounts `bin/` and `tmux/`
+of that clone, so the host and the container always run the same version, and updating is
+running the same two commands again. `lab-host` has to be on the `PATH` of a non-interactive
+ssh — on a Mac that means `~/.zshenv`; `install.sh` checks and tells you the line to add.
+
+[`examples/Dockerfile`](examples/Dockerfile) and [`examples/compose.yaml`](examples/compose.yaml)
+are that container: tmux, Go, Rust, Node, Python with `uv`, `gh`, `trz`/`tsz` and the
+`claude`, `codex`, `copilot`, `gemini` and `qwen` CLIs, with `LAB_AGENTS` set to exactly those
+five. The image is prebuilt as `ghcr.io/dream-x/crux-bastion/agents` for `linux/arm64` (Colima on
+Apple Silicon) and `linux/amd64` (Linux hosts, Intel Macs): CI rebuilds it every Monday,
+smoke-tests it and keeps `latest`, every release (`X.Y.Z`) and the four newest dated builds
+(`YYYYMMDD`). Each image carries an SBOM and a signed build provenance:
+
+```bash
+gh attestation verify oci://ghcr.io/dream-x/crux-bastion/agents:latest --repo dream-x/crux-bastion
+```
+
+[`examples/update.sh`](examples/update.sh) (which `--start` runs) pulls the fresh image, or
+builds it with `--build` or when the pull fails, and recreates the container — run it by hand or
+from cron. Sessions end with the container, so update between tasks. The agents run as `node`
+(uid 1000); `examples/projects` and `examples/exchange` are mounted as `/workspace` and
+`/exchange` and come with the clone, so they belong to you — if your uid on a Linux host is not
+1000, `chown 1000 examples/projects examples/exchange` once.
+
+### Your own container
+
+Any image with `tmux` works. Mount the repository's `bin/` and `tmux/` as **directories**, put
+`lab` on `PATH` and load the bindings:
 
 ```yaml
 services:
   agents:
     volumes:
-      - ./bin/lab:/usr/local/bin/lab:ro
+      - ~/crux-bastion/bin:/opt/crux/bin:ro
+      - ~/crux-bastion/tmux:/opt/crux/tmux:ro
 ```
 
-For [file transfer](#file-transfer) also mount the tmux bindings, the same way:
-
-```yaml
-      - ./tmux/lab.tmux.conf:/etc/tmux.conf:ro
+```dockerfile
+RUN ln -s /opt/crux/bin/lab /usr/local/bin/lab \
+ && printf 'source-file -q /opt/crux/tmux/lab.tmux.conf\n' >/etc/tmux.conf
 ```
 
-[`examples/Dockerfile`](examples/Dockerfile) and [`examples/compose.yaml`](examples/compose.yaml)
-build a ready container: tmux, Go, Rust, Node, Python with `uv`, `gh`, `trz`/`tsz` and the
-`claude`, `codex`, `copilot`, `gemini` and `qwen` CLIs, and set `LAB_AGENTS` to exactly those five.
-The image is prebuilt as `ghcr.io/dream-x/crux-bastion/agents` for `linux/arm64` (Colima on Apple
-Silicon) and `linux/amd64` (Linux hosts, Intel Macs): CI rebuilds it every Monday, smoke-tests it
-and keeps `latest` plus the four newest dated tags (`YYYYMMDD`).
-`docker compose -f examples/compose.yaml up -d` starts it; add `--build` to build locally instead. The agents run as `node`
-(uid 1000), and `examples/projects` and `examples/exchange` are mounted as `/workspace` and
-`/exchange`: they come with the clone, so they belong to you — if your uid on a Linux host is
-not 1000, `chown 1000 examples/projects examples/exchange` once, or the agents cannot write there. Everything is installed at build time at its latest version, and
-[`examples/update.sh`](examples/update.sh) pulls the fresh image (or builds it with `--build`, or
-when the pull fails) and recreates the container — run it by hand or from cron. Sessions end with the container, so update between tasks. Agent CLIs must be installed without `--omit=optional` or `--ignore-scripts`, otherwise
-their native binary is missing and the command dies with `exec format error`.
-
-Updating `lab` later is `scp` plus `docker restart <container>` — see [Gotchas](#gotchas) for why
-the restart is not optional.
+Agent CLIs must be installed without `--omit=optional` or `--ignore-scripts`, otherwise their
+native binary is missing and the command dies with `exec format error`.
 
 ## Configuration
 
@@ -139,6 +146,9 @@ cx <agent>                attach or create a session running that agent
 cx run <agent> <text>     one-shot query: no tmux, clean stdout, agent's exit code
 cx ls                     list sessions
 cx kill <name>            kill a session
+cx doctor                 check the chain: transport, ssh, host, container, versions
+cx agents                 the agents that have presets
+cx --version              the version of cx (lab-host and lab: cx doctor shows all three)
 cx -- <args>              pass everything through untouched
 
 inside a session (tmux prefix, then):
@@ -152,10 +162,14 @@ Exit codes:
 | code | meaning |
 |---|---|
 | 0 | success |
-| 1 | tmux error, e.g. no such session |
+| 1 | tmux error, e.g. no such session; a failed `doctor` check |
 | 2 | bad arguments |
 | 3 | container not running |
 | 4 | Docker unavailable — daemon down or no CLI in PATH |
+
+With `install.sh client`, fish completes subcommands, agent names and live session names; each
+completion asks the bastion over ssh, so ssh connection sharing (`ControlMaster auto` in
+`~/.ssh/config`) makes it instant.
 
 `run` is deliberately transparent: it `exec`s the agent, so you get the **agent's** exit code,
 including 3 and 4. Distinguishing them is by stderr — a bastion failure always carries a
@@ -227,6 +241,11 @@ into dead code, so instead of "container is not running" users got a raw Docker 
 before matching, and order the branches carefully — the dead-socket message contains
 `no such file or directory`, which a broad pattern misreads as a missing container.
 
+**A single-file bind mount does not see `git pull`.** git replaces a changed file with a new
+one, and a mount of the old file keeps showing the old contents until the container
+restarts — ending every session in it. A directory mount follows the new file at once, which is
+why the container mounts `bin/` and `tmux/` rather than `lab` and `lab.tmux.conf`.
+
 **zsh expands a word-initial `=`.** With the `EQUALS` option on by default, `lab-host attach =ls`
 arrives as `/bin/ls`, and `run pi =hello` aborts the whole command line with `zsh: hello not
 found`. If your quoting has a "safe characters, no quotes needed" fast path, keep `=` out of the
@@ -253,19 +272,31 @@ remote side's last words with it — so `cx` runs it with `MOSH_NO_TERM_INIT=1`,
 ## Development
 
 ```bash
-brew install bats-core shellcheck fish tmux
+brew install bats-core shellcheck fish tmux dash
 
-bats tests                                        # 165 cases
+bats tests                                        # 196 cases
 LAB_SH=/bin/dash LAB_TESTS_STRICT=1 bats tests    # the shell the container actually uses
-shellcheck -s sh bin/* tests/stubs/* examples/*.sh
-fish -n fish/cx.fish
+LAB_E2E=1 bats tests/e2e                          # a real container, needs docker
+shellcheck -s sh bin/* tests/stubs/* examples/*.sh install.sh
+fish -n fish/cx.fish fish/completions/cx.fish
 ```
 
-CI runs all of it on Ubuntu and macOS for every push ([`test.yml`](.github/workflows/test.yml)),
-and [`image.yml`](.github/workflows/image.yml) builds the image natively on amd64 and arm64
-runners, runs [`examples/smoke-test.sh`](examples/smoke-test.sh) inside it and only then pushes.
+CI ([`test.yml`](.github/workflows/test.yml)) runs the suite strictly on Ubuntu and macOS, through
+`/bin/sh` and dash, and the end-to-end set against a real container: tmux sessions created,
+listed and killed for real, `run` through `docker exec`, the exit codes for a stopped container
+and a dead daemon, and `cx run`/`cx doctor` through a real shell. [`image.yml`](.github/workflows/image.yml)
+builds the image natively on amd64 and arm64 runners, runs [`examples/smoke-test.sh`](examples/smoke-test.sh)
+inside it — every tool present, the one-shot flags `lab run` relies on still there in each
+agent's `--help`, the toolchains writable — and only then pushes. Actions are pinned by commit
+and kept current by Dependabot; `main` accepts changes only through pull requests with green
+tests.
 
-Tests never create sessions, touch Docker or wake an agent: `tests/stubs/` goes to the front of
+Releases: bump `VERSION` and the version lines in `bin/lab`, `bin/lab-host` and `fish/cx.fish`
+(`tests/version.bats` checks they agree), add the section to [`CHANGELOG.md`](CHANGELOG.md),
+merge, and push a `vX.Y.Z` tag: [`release.yml`](.github/workflows/release.yml) tests the tag,
+publishes the notes, and the image gets the `X.Y.Z` tag.
+
+The unit tests never create sessions, touch Docker or wake an agent: `tests/stubs/` goes to the front of
 `PATH` and every external command is replaced by a stub that records its arguments.
 `LAB_TESTS_STRICT=1` turns "tool missing, skipping" into a failure, so a missing dependency cannot
 quietly disable coverage.

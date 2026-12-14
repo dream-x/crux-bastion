@@ -27,6 +27,11 @@
 
 set -eu
 
+# The version of the bastion scripts. cx, lab-host and lab live on three different
+# machines and are updated separately; `cx doctor` compares the three. Kept equal to the
+# VERSION file by a test, and bumped together with it.
+LAB_VERSION=0.3.0
+
 # the directory sessions are opened in: the bind-mount of the host's projects directory.
 # Overridable through the environment — that is needed by the tests and for debugging
 # outside the container, where /workspace does not exist.
@@ -83,6 +88,9 @@ usage:
   lab kill <name>          kill a session
   lab up                   inside tmux: upload files from the client (trzsz) and
                            type their paths into the active pane, no Enter
+  lab agents               the agents that have presets, one per line
+  lab doctor               check this container: tmux, workdir, agents, trzsz
+  lab --version            the version of lab
   lab --help               this help
 
 session names: letters, digits, "_" and "-", never starting with "-"
@@ -90,7 +98,8 @@ session names: letters, digits, "_" and "-", never starting with "-"
 environment: LAB_PI_MODEL picks the model for pi; omp keeps its own config.yml
              LAB_WORKDIR is where sessions open (default: /workspace)
              LAB_UPLOAD_DIR is where lab up puts files (default: /exchange/upload)
-exit codes: 0 ok, 1 tmux error (no such session), 2 bad arguments
+exit codes: 0 ok, 1 tmux error (no such session) or a failed doctor check,
+            2 bad arguments
             run is transparent: it execs the agent and returns the agent's own code
 EOF
 }
@@ -462,6 +471,85 @@ cmd_up() {
 	fi
 }
 
+# The agents with presets, one per line: for the shell completion of cx, and for anyone
+# who wants to know without reading the environment.
+cmd_agents() {
+	for lab_known in $LAB_AGENTS; do
+		printf '%s\n' "$lab_known"
+	done
+}
+
+# One line of the doctor's report. A failure makes the whole check fail; a warning only
+# names something that limits a feature (file transfer, say) without breaking sessions.
+lab_doc_ok() { printf 'ok    %s\n' "$1"; }
+lab_doc_warn() { printf 'warn  %s\n' "$1"; }
+lab_doc_fail() {
+	printf 'FAIL  %s\n' "$1"
+	lab_doc_failed=1
+}
+
+# The container's half of `cx doctor`: everything sessions and `run` need, checked the way
+# they will use it. Read-only apart from a probe file in the directories it must write to.
+cmd_doctor() {
+	lab_doc_failed=
+	lab_doc_ok "lab $LAB_VERSION"
+
+	if command -v tmux >/dev/null 2>&1; then
+		lab_doc_ok "tmux: $(tmux -V 2>/dev/null || echo present)"
+		lab_rc=0
+		lab_list "$LAB_MENU_FORMAT" >/dev/null 2>&1 || lab_rc=$?
+		case $lab_rc in
+		0) lab_doc_ok "tmux server: running" ;;
+		1) lab_doc_ok "tmux server: no sessions yet" ;;
+		*) lab_doc_fail "tmux server: does not answer (try: lab ls)" ;;
+		esac
+	else
+		lab_doc_fail "tmux: not on PATH"
+	fi
+
+	if [ -d "$LAB_WORKDIR" ] && lab_writable "$LAB_WORKDIR"; then
+		lab_doc_ok "workdir: $LAB_WORKDIR"
+	else
+		lab_doc_fail "workdir: $LAB_WORKDIR is missing or not writable (LAB_WORKDIR)"
+	fi
+
+	for lab_known in $LAB_AGENTS; do
+		if command -v "$lab_known" >/dev/null 2>&1; then
+			lab_doc_ok "agent: $lab_known"
+		else
+			lab_doc_fail "agent: $lab_known is in LAB_AGENTS but not on PATH"
+		fi
+	done
+
+	for lab_tool in trz tsz; do
+		if command -v "$lab_tool" >/dev/null 2>&1; then
+			lab_doc_ok "file transfer: $lab_tool"
+		else
+			lab_doc_warn "file transfer: $lab_tool not on PATH, prefix + U / D will not work"
+		fi
+	done
+	# the upload directory itself may not exist yet: lab up creates it, so its nearest
+	# existing ancestor is what has to be writable
+	lab_up=$LAB_UPLOAD_DIR
+	while [ ! -d "$lab_up" ] && [ "$lab_up" != / ] && [ -n "$lab_up" ]; do
+		lab_up=$(dirname "$lab_up")
+	done
+	if lab_writable "$lab_up"; then
+		lab_doc_ok "uploads: $LAB_UPLOAD_DIR"
+	else
+		lab_doc_warn "uploads: $lab_up is not writable, lab up cannot store files (LAB_UPLOAD_DIR)"
+	fi
+
+	[ -z "$lab_doc_failed" ] || exit 1
+}
+
+# Can the current user create a file in directory $1? `[ -w ]` answers about permission
+# bits only, and a read-only mount or a full disk passes it, so a probe file is made.
+lab_writable() {
+	lab_probe=$(mktemp "$1/.lab-doctor.XXXXXX" 2>/dev/null) || return 1
+	rm -f "$lab_probe"
+}
+
 # The menu with no arguments: a numbered list and a choice by number. The list itself and
 # the prompt go to stderr so that stdout stays clean (under LAB_DRY_RUN it holds only the
 # resulting command).
@@ -518,6 +606,18 @@ case $lab_cmd in
 --help | -h)
 	usage
 	exit 0
+	;;
+--version | -V)
+	[ $# -eq 0 ] || die_usage "--version takes no arguments"
+	printf 'lab %s\n' "$LAB_VERSION"
+	;;
+agents)
+	[ $# -eq 0 ] || die_usage "agents takes no arguments"
+	cmd_agents
+	;;
+doctor)
+	[ $# -eq 0 ] || die_usage "doctor takes no arguments"
+	cmd_doctor
 	;;
 '')
 	[ "$lab_argc" -eq 0 ] || die_usage "empty command"

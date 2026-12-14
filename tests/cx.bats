@@ -101,7 +101,7 @@ nomosh_path() {
 	[[ "$output" == *"cx run <agent> <text>"* ]]
 	# the list of one-shot commands in the help comes from the same variable that
 	# the transport choice is made from
-	[[ "$output" == *"(run, ls, kill, --help, -h)"* ]]
+	[[ "$output" == *"(run, ls, kill, agents, doctor, --help, -h, --version, -V)"* ]]
 	[ -z "$stderr" ]
 	[ -z "$(stub_log)" ]
 }
@@ -486,4 +486,138 @@ ssh bastion-host -t 'lab-host omp'" ]
 	[ "$status" -eq 2 ]
 	[[ "$stderr" == *"unknown CX_TRANSPORT 'telnet'"* ]]
 	[ -z "$(stub_log)" ]
+}
+
+@test "--version answers locally, the version of this file" {
+	run --separate-stderr cx_fish 'cx --version' </dev/null
+	[ "$status" -eq 0 ]
+	[ "$output" = "cx $(cat "$BATS_TEST_DIRNAME/../VERSION")" ]
+	[ -z "$(stub_log)" ]
+}
+
+@test "cx agents is one-shot: over ssh" {
+	run cx_fish 'cx agents' </dev/null
+	[ "$status" -eq 0 ]
+	[ "$(stub_log)" = "ssh bastion-host 'lab-host agents'" ]
+}
+
+# An ssh that answers each of the doctor's questions the way a host would. The D_*
+# variables bend single answers: a failed login, another version, a stopped container.
+doctor_ssh() {
+	mkdir -p "$BATS_TEST_TMPDIR/docbin"
+	cat >"$BATS_TEST_TMPDIR/docbin/ssh" <<'STUB'
+#!/bin/sh
+printf 'ssh %s\n' "$*" >>"$STUB_LOG"
+case "$*" in
+*'for c in'*) printf 'ok lab-host\nok mosh-server\nno tsshd\n' ;;
+*'lab-host -- --version'*)
+	if [ -n "${D_LABRC:-}" ]; then
+		echo "lab-host: container 'agents' is not running: docker start agents" >&2
+		exit "$D_LABRC"
+	fi
+	echo "lab ${D_LAB:-$D_VERSION}"
+	;;
+*'lab-host -- doctor'*)
+	echo "ok    tmux: tmux 3.3a"
+	exit "${D_DOCRC:-0}"
+	;;
+*'lab-host --version'*) echo "lab-host ${D_LH:-$D_VERSION}" ;;
+*' true') exit "${D_LOGIN:-0}" ;;
+esac
+STUB
+	chmod +x "$BATS_TEST_TMPDIR/docbin/ssh"
+	D_VERSION=$(cat "$BATS_TEST_DIRNAME/../VERSION")
+	export D_VERSION
+	PATH="$BATS_TEST_TMPDIR/docbin:$PATH"
+	export PATH
+}
+
+@test "doctor walks the chain and exits 0 when every layer answers" {
+	doctor_ssh
+	run --separate-stderr cx_fish 'cx doctor' </dev/null
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"ok    cx $D_VERSION, host bastion-host, transport mosh"* ]]
+	[[ "$output" == *"ok    ssh bastion-host: logs in"* ]]
+	[[ "$output" == *"ok    lab-host: on PATH"* ]]
+	[[ "$output" == *"ok    mosh-server: on PATH"* ]]
+	[[ "$output" == *"ok    lab-host $D_VERSION"* ]]
+	[[ "$output" == *"ok    lab $D_VERSION"* ]]
+	[[ "$output" == *"ok    tmux: tmux 3.3a"* ]]
+	[[ "$output" != *FAIL* ]]
+	# never interactive, never a hung password prompt
+	[[ "$(stub_log)" == *"ssh -o BatchMode=yes -o ConnectTimeout=10 bastion-host true"* ]]
+}
+
+@test "doctor stops at a host it cannot log in to" {
+	doctor_ssh
+	D_LOGIN=255 run --separate-stderr cx_fish 'cx doctor' </dev/null
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"FAIL  ssh bastion-host: cannot log in"* ]]
+	[ "$(grep -c . "$STUB_LOG")" -eq 1 ]
+}
+
+@test "doctor warns about versions that drifted apart" {
+	doctor_ssh
+	D_LH=0.2.9 run --separate-stderr cx_fish 'cx doctor' </dev/null
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"warn  lab-host 0.2.9, cx $D_VERSION: update one of them"* ]]
+}
+
+@test "doctor reports lab-host's verdict on the container and fails" {
+	doctor_ssh
+	D_LABRC=3 run --separate-stderr cx_fish 'cx doctor' </dev/null
+	[ "$status" -eq 1 ]
+	[[ "$output" == *"FAIL  lab-host: container 'agents' is not running"* ]]
+	[[ "$(stub_log)" != *"lab-host -- doctor"* ]]
+}
+
+@test "a failing check inside the container fails the doctor" {
+	doctor_ssh
+	D_DOCRC=1 run --separate-stderr cx_fish 'cx doctor' </dev/null
+	[ "$status" -eq 1 ]
+}
+
+@test "doctor checks the transport the user chose: tsshd for tssh" {
+	doctor_ssh
+	CX_TRANSPORT=tssh run --separate-stderr cx_fish 'cx doctor' </dev/null
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"warn  tsshd: not on PATH, tssh cannot start"* ]]
+}
+
+@test "doctor takes no arguments" {
+	run --separate-stderr cx_fish 'cx doctor now' </dev/null
+	[ "$status" -eq 2 ]
+	[ -z "$(stub_log)" ]
+}
+
+# completions: a fresh fish with cx and its completions loaded, completing a line
+cx_complete() {
+	"$FISH" --no-config --command "source '$CX'; source '$BATS_TEST_DIRNAME/../fish/completions/cx.fish'; complete -C '$1'"
+}
+
+@test "completions offer the subcommands and the agents from the bastion" {
+	STUB_OUT="claude
+codex" run cx_complete 'cx '
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"attach"* ]]
+	[[ "$output" == *"doctor"* ]]
+	[[ "$output" == *"claude"* ]]
+	[[ "$output" == *"codex"* ]]
+	[[ "$(stub_log)" == *"bastion-host lab-host -- agents"* ]]
+}
+
+@test "completions offer live session names for attach and kill" {
+	STUB_OUT="work: 1 windows (attached)
+notes: 2 windows" run cx_complete 'cx kill '
+	[ "$status" -eq 0 ]
+	[[ "$output" == *"work"* ]]
+	[[ "$output" == *"notes"* ]]
+	[[ "$output" != *"windows"* ]]
+	[[ "$(stub_log)" == *"lab-host -- ls"* ]]
+}
+
+@test "completions stay quiet when the bastion is down" {
+	STUB_RC=255 run cx_complete 'cx attach '
+	[ "$status" -eq 0 ]
+	[ -z "$output" ]
 }
