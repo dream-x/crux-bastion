@@ -85,7 +85,8 @@ make_session() {
 	run --separate-stderr "$LABHOST" ls
 	[ "$status" -eq 0 ]
 	[[ "$output" == "work: 1 windows"* ]]
-	run docker exec "$CONTAINER" tmux display-message -p -t =work '#{pane_current_path}'
+	run docker exec "$CONTAINER" tmux display-message -p -t =work '#{pane_current_path}|#{pane_start_path}|#{session_path}|#{pane_dead}'
+	echo "tmux says: $output"
 	[ "$output" = /workspace ]
 }
 
