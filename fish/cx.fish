@@ -32,8 +32,13 @@
 # through mosh. The list is a single one for the file: both the transport choice and the
 # line in the help derive from it. `-h` is in it for completeness — a bare `cx -h` is
 # intercepted locally and never reaches the transport, but `cx -- -h` travels off for lab's
-# own help, and that one is one-shot too.
-set -g __cx_oneshot run ls kill --help -h
+# own help, and that one is one-shot too. The same goes for `--version` and `-V`, and
+# `agents` and `doctor` print a report: all of them are meaningless through mosh.
+set -g __cx_oneshot run ls kill agents doctor --help -h --version -V
+
+# the version of the bastion scripts, the same number in cx, lab-host and lab (see lab);
+# `cx doctor` compares the three
+set -g __cx_version 0.3.0
 
 function __cx_usage --description 'cx help'
     # the list of one-shot commands is substituted rather than retyped: a copy would drift
@@ -51,7 +56,9 @@ usage:
                            (the agents are LAB_AGENTS in the container, see cx -- --help)
   cx run <agent> <text>    one-shot request, no tmux, clean stdout
   cx kill <name>           kill a session
+  cx doctor                check the whole chain: transport, host, container
   cx -- --help             help of lab itself, from inside the container
+  cx --version             the version of cx
   cx --help                this help
 
 transport: sessions go over mosh (or tssh, see CX_TRANSPORT) when both ends
@@ -62,6 +69,125 @@ transport: sessions go over mosh (or tssh, see CX_TRANSPORT) when both ends
 environment: CX_HOST picks the ssh alias (default: bastion)
              CX_TRANSPORT picks what carries sessions: mosh (default), tssh, ssh;
              tssh --udp keeps trzsz working: prefix+U uploads, prefix+D downloads"
+end
+
+# One line of the doctor's report, the same format as `lab doctor` prints, so the two read
+# as one list. A failure makes `cx doctor` exit 1.
+function __cx_doc --description 'one line of the cx doctor report'
+    switch $argv[1]
+        case ok
+            printf 'ok    %s\n' $argv[2]
+        case warn
+            printf 'warn  %s\n' $argv[2]
+        case fail
+            printf 'FAIL  %s\n' $argv[2]
+            set -g __cx_doc_failed 1
+    end
+end
+
+function __cx_doctor --description 'check the chain cx → ssh → lab-host → docker → lab'
+    set -l cx_host $argv[1]
+    set -l cx_transport $argv[2]
+    set -g __cx_doc_failed 0
+    # BatchMode: a password prompt would hang a diagnostic; the timeout keeps a dead host
+    # from taking the whole TCP timeout to report itself
+    set -l cx_ssh ssh -o BatchMode=yes -o ConnectTimeout=10 $cx_host
+
+    echo "== this machine"
+    __cx_doc ok "cx $__cx_version, host $cx_host, transport $cx_transport"
+    if command -q ssh
+        __cx_doc ok "ssh: "(command -s ssh)
+    else
+        __cx_doc fail "ssh: not installed, nothing can reach the host"
+        return 1
+    end
+    # the transport's client: without it sessions still work, over ssh, but lose roaming
+    if test $cx_transport != ssh
+        if command -q $cx_transport
+            __cx_doc ok "$cx_transport: "(command -s $cx_transport)
+        else
+            __cx_doc warn "$cx_transport: not installed, sessions fall back to ssh"
+        end
+    end
+
+    echo "== host $cx_host"
+    if not $cx_ssh true </dev/null >/dev/null 2>&1
+        __cx_doc fail "ssh $cx_host: cannot log in without a prompt (check ~/.ssh/config, keys)"
+        return 1
+    end
+    __cx_doc ok "ssh $cx_host: logs in"
+
+    # one round trip for every host-side tool; the line is plain POSIX, so zsh runs it too
+    set -l cx_probe 'for c in lab-host mosh-server tsshd; do if command -v "$c" >/dev/null 2>&1; then echo "ok $c"; else echo "no $c"; fi; done'
+    set -l cx_found ($cx_ssh $cx_probe </dev/null 2>/dev/null)
+    if contains -- "ok lab-host" $cx_found
+        __cx_doc ok "lab-host: on PATH"
+    else
+        __cx_doc fail "lab-host: not on PATH for a non-interactive ssh (~/.zshenv?)"
+        return 1
+    end
+    set -l cx_server
+    switch $cx_transport
+        case mosh
+            set cx_server mosh-server
+        case tssh
+            set cx_server tsshd
+    end
+    if test -n "$cx_server"
+        if contains -- "ok $cx_server" $cx_found
+            __cx_doc ok "$cx_server: on PATH"
+        else
+            __cx_doc warn "$cx_server: not on PATH, $cx_transport cannot start, sessions fall back to ssh"
+        end
+    end
+
+    # The versions of the three layers: they are installed separately, and a mismatch is
+    # the first suspect when something behaves differently from the README.
+    # captured first: `string replace` with no arguments would read stdin instead
+    set -l cx_lh_version ($cx_ssh (__cx_remote --version | string collect -a) </dev/null 2>/dev/null)
+    set cx_lh_version (string replace -r '^lab-host ' '' -- "$cx_lh_version")
+    if not string match -qr '^[0-9]' -- "$cx_lh_version"
+        __cx_doc warn "lab-host version: unknown (older than 0.3.0?)"
+    else if test "$cx_lh_version" = $__cx_version
+        __cx_doc ok "lab-host $cx_lh_version"
+    else
+        __cx_doc warn "lab-host $cx_lh_version, cx $__cx_version: update one of them"
+    end
+
+    echo "== container"
+    # lab-host reports docker and the container itself, with its own exit codes: 3 and 4
+    # are a stopped container and no docker, and its stderr says what to do
+    set -l cx_lab_version ($cx_ssh (__cx_remote -- --version | string collect -a) </dev/null 2>&1)
+    set -l cx_rc $status
+    switch $cx_rc
+        case 0
+            set cx_lab_version (string replace -r '^lab ' '' -- "$cx_lab_version")
+            if test "$cx_lab_version" = $__cx_version
+                __cx_doc ok "lab $cx_lab_version"
+            else
+                __cx_doc warn "lab $cx_lab_version, cx $__cx_version: update one of them"
+            end
+        case 3 4
+            for cx_line in $cx_lab_version
+                __cx_doc fail $cx_line
+            end
+            return 1
+        case 2
+            __cx_doc warn "lab version: unknown (older than 0.3.0?)"
+        case '*'
+            __cx_doc fail "lab-host exited $cx_rc: $cx_lab_version"
+            return 1
+    end
+    $cx_ssh (__cx_remote -- doctor | string collect -a) </dev/null 2>&1
+    switch $status
+        case 0
+        case 2
+            __cx_doc warn "lab doctor: not available (older than 0.3.0?)"
+        case '*'
+            set __cx_doc_failed 1
+    end
+
+    test $__cx_doc_failed -eq 0
 end
 
 function __cx_remote --description 'the command line for the remote shell: lab-host with POSIX quoting'
@@ -128,6 +254,21 @@ function cx --description 'agent sessions on the bastion host: mosh with a fallb
     if not contains -- $cx_transport mosh tssh ssh
         echo "cx: unknown CX_TRANSPORT '$cx_transport' (mosh, tssh or ssh)" >&2
         return 2
+    end
+
+    # handled here, not on the host: the version is this file's, and the doctor is the
+    # one command that must work when the far side does not
+    switch "$argv[1]"
+        case --version -V
+            echo "cx $__cx_version"
+            return 0
+        case doctor
+            if test (count $argv) -gt 1
+                echo "cx: doctor takes no arguments" >&2
+                return 2
+            end
+            __cx_doctor $cx_host $cx_transport
+            return
     end
 
     # The decision about the transport is taken on the same command that lab will see —

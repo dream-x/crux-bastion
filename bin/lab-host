@@ -31,6 +31,9 @@ set -eu
 # which is what a non-interactive ssh reads) to match your own stack.
 LAB_CONTAINER=${LAB_CONTAINER:-agents}
 
+# the version of the bastion scripts, the same number in cx, lab-host and lab (see lab)
+LH_VERSION=0.3.0
+
 usage() {
 	cat <<'EOF'
 lab-host — run lab inside the agent container on the container host
@@ -38,6 +41,7 @@ lab-host — run lab inside the agent container on the container host
 usage:
   lab-host [args...]       pass args to lab in the container
   lab-host -- <args...>    same, but nothing is intercepted (lab-host -- --help)
+  lab-host --version       the version of lab-host (lab-host -- --version: of lab)
   lab-host --help          this help
 
 lab-host does not parse the lab grammar, see `lab-host -- --help` for it.
@@ -92,8 +96,9 @@ lh_exec() {
 # same answer. "The daemon is down" and "there is no container" differ only in the text of
 # the error — docker returns exit code 1 for both, so the parsing goes by substring.
 #
-# The difference matters in practice: when there is no daemon, the cure is `colima start`,
-# not fiddling with the container. (A launchd agent that starts Colima at login, with
+# The difference matters in practice: when there is no daemon, the cure is starting it
+# (`colima start`, `systemctl start docker`, see lh_daemon_hint), not fiddling with the
+# container. (A launchd agent that starts Colima at login, with
 # RunAtLoad, makes Colima come up by itself after a reboot; on the host we tested there was
 # nothing to verify that on — the agent had been installed after the last boot. The hint is
 # correct either way: if there is no daemon, what helps by hand is exactly `colima start`.)
@@ -103,6 +108,19 @@ lh_exec() {
 # config.json, a credential helper, a context) on a successful inspect as well — and then
 # "true" turns into "true\nWARNING: …", matches none of the branches, and the whole chain
 # dies on a live and perfectly healthy container.
+# How to bring the daemon back on this host. Colima first: on a Mac that is what runs the
+# daemon, and a Linux host with colima installed uses it the same way. A systemd host
+# starts docker as a service. Anything else gets the plain fact.
+lh_daemon_hint() {
+	if command -v colima >/dev/null 2>&1; then
+		printf 'colima start'
+	elif command -v systemctl >/dev/null 2>&1; then
+		printf 'sudo systemctl start docker'
+	else
+		printf 'start the Docker daemon'
+	fi
+}
+
 check_container() {
 	lh_err=$(mktemp) || die "cannot create a temp file" 1
 	if lh_out=$(docker inspect -f '{{.State.Running}}' "$LAB_CONTAINER" 2>"$lh_err"); then
@@ -129,7 +147,7 @@ check_container() {
 	*'cannot connect to the docker daemon'* | *'is the docker daemon running'* | \
 		*'error during connect'* | *'connection refused'* | *'dial unix'* | \
 		*'failed to connect to the docker api'*)
-		die "docker daemon is unreachable: colima start" 4
+		die "docker daemon is unreachable: $(lh_daemon_hint)" 4
 		;;
 	# The "no such object" branch is obliged to come after the daemon branch: the message
 	# about a dead socket contains "no such file or directory", and a general `no such`
@@ -147,6 +165,10 @@ check_container() {
 case ${1:-} in
 --help | -h)
 	usage
+	exit 0
+	;;
+--version | -V)
+	printf 'lab-host %s\n' "$LH_VERSION"
 	exit 0
 	;;
 --)

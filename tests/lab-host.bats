@@ -333,3 +333,55 @@ docker exec -i -e TERM=screen-256color agents lab --help" ]
 	run "${LABHOST_CMD[@]}" --help
 	[[ "$output" == *"(default: agents)"* ]]
 }
+
+@test "--version answers without touching docker" {
+	run "${LABHOST_CMD[@]}" --version
+	[ "$status" -eq 0 ]
+	[ "$output" = "lab-host $(cat "$BATS_TEST_DIRNAME/../VERSION")" ]
+	[ -z "$(stub_log)" ]
+}
+
+@test "-- --version goes to lab, not to lab-host" {
+	STUB_OUT=true run "${LABHOST_CMD[@]}" -- --version
+	[ "$status" -eq 0 ]
+	[[ "$(stub_log)" == *"lab --version" ]]
+}
+
+# A PATH with the docker stub and the few system tools lab-host needs, but no colima:
+# the hint has to come from what else the host has. $1, when given, adds a systemctl.
+nocolima_path() {
+	local dir="$BATS_TEST_TMPDIR/nocolima" tool
+	mkdir -p "$dir"
+	cp "$BATS_TEST_DIRNAME/stubs/_stub.sh" "$BATS_TEST_DIRNAME/stubs/docker" "$dir/"
+	# looked up in the system directories, not through `command -v`: a shell wrapper or
+	# alias of the same name on the developer's PATH must not stand in for the tool
+	for tool in mktemp cat rm tr dirname; do
+		for sys in /usr/bin /bin; do
+			if [ -x "$sys/$tool" ]; then
+				ln -sf "$sys/$tool" "$dir/$tool"
+				break
+			fi
+		done
+	done
+	if [ -n "${1:-}" ]; then
+		sed 's/docker/systemctl/g' "$BATS_TEST_DIRNAME/stubs/docker" >"$dir/systemctl"
+		chmod +x "$dir/systemctl"
+	fi
+	printf '%s' "$dir"
+}
+
+@test "a dead daemon on a systemd host says systemctl, not colima" {
+	p=$(nocolima_path systemctl)
+	STUB_RC=1 STUB_ERR="Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" \
+		run --separate-stderr env PATH="$p" "${LABHOST_CMD[@]}" ls
+	[ "$status" -eq 4 ]
+	[[ "$stderr" == *"docker daemon is unreachable: sudo systemctl start docker"* ]]
+}
+
+@test "a dead daemon elsewhere gets the plain advice" {
+	p=$(nocolima_path)
+	STUB_RC=1 STUB_ERR="Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" \
+		run --separate-stderr env PATH="$p" "${LABHOST_CMD[@]}" ls
+	[ "$status" -eq 4 ]
+	[[ "$stderr" == *"docker daemon is unreachable: start the Docker daemon"* ]]
+}

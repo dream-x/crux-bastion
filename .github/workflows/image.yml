@@ -4,15 +4,26 @@ name: image
 # for Colima on Apple Silicon Macs, linux/amd64 for Linux hosts (and Intel Macs). Each
 # architecture builds natively on its own runner — no QEMU, which would take hours over
 # Rust and the npm installs — is smoke-tested, then pushed by digest; a final job joins
-# the two into one multi-arch tag.
+# the two into one multi-arch image.
 #
 # Rebuilt weekly so the registry always holds current agents, Go, Rust and uv: the
-# Dockerfile installs everything at its latest version. Tags: `latest` and the build
-# date (YYYYMMDD); only the newest few dated images are kept.
+# Dockerfile installs everything at its latest version. Tags: `latest`, the build date
+# (YYYYMMDD), and `X.Y.Z` for a release tag. The newest four dated builds and every
+# release are kept; older dated builds are deleted.
+#
+# Supply chain: every image carries an SBOM and a build provenance attestation, signed
+# through GitHub's Sigstore instance (check one with `gh attestation verify
+# oci://ghcr.io/dream-x/crux-bastion/agents:latest --repo dream-x/crux-bastion`), and the
+# amd64 build is scanned for known vulnerabilities, reported to the Security tab. The scan
+# reports, it does not block: the base image and the agents' npm trees always carry some
+# advisories, and holding back fresh agents over them would only leave older ones running.
+#
+# Actions are pinned by commit; Dependabot keeps the pins current.
 
 on:
   push:
     branches: [main]
+    tags: ["v*"]
     paths:
       - examples/Dockerfile
       - examples/smoke-test.sh
@@ -47,25 +58,30 @@ jobs:
         include:
           - platform: linux/amd64
             runner: ubuntu-24.04
+            scan: true
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
+            scan: false
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       packages: write
+      security-events: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Platform slug
         run: echo "SLUG=${PLATFORM//\//-}" >>"$GITHUB_ENV"
         env:
           PLATFORM: ${{ matrix.platform }}
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to ghcr.io
         if: env.PUSH == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -73,14 +89,14 @@ jobs:
 
       - name: Labels
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE }}
 
       # REFRESH defeats every cached layer, so a scheduled run really fetches the newest
       # versions; the push step below reuses this build from the builder's cache
       - name: Build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: examples
           platforms: ${{ matrix.platform }}
@@ -93,20 +109,39 @@ jobs:
       - name: Smoke test
         run: |
           docker run --rm \
-            -v "$PWD/bin/lab:/usr/local/bin/lab:ro" \
-            -v "$PWD/tmux/lab.tmux.conf:/etc/tmux.conf:ro" \
+            -v "$PWD/bin:/opt/crux/bin:ro" \
+            -v "$PWD/tmux:/opt/crux/tmux:ro" \
             -v "$PWD/examples/smoke-test.sh:/smoke-test.sh:ro" \
             crux-agents:test sh /smoke-test.sh
+
+      - name: Vulnerability scan
+        id: scan
+        if: matrix.scan
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: crux-agents:test
+          fail-build: false
+          severity-cutoff: critical
+          output-format: sarif
+
+      - name: Report the scan to the Security tab
+        if: matrix.scan && env.PUSH == 'true'
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: ${{ steps.scan.outputs.sarif }}
+          category: image-${{ env.SLUG }}
 
       - name: Push by digest
         id: push
         if: env.PUSH == 'true'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: examples
           platforms: ${{ matrix.platform }}
           build-args: REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
           labels: ${{ steps.meta.outputs.labels }}
+          sbom: true
+          provenance: mode=max
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
 
       - name: Keep the digest
@@ -117,7 +152,7 @@ jobs:
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.PUSH == 'true'
         with:
           name: digests-${{ env.SLUG }}
@@ -132,16 +167,18 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ${{ runner.temp }}/digests
           pattern: digests-*
           merge-multiple: true
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -149,12 +186,13 @@ jobs:
 
       - name: Tags
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE }}
           tags: |
             type=raw,value=latest
             type=raw,value={{date 'YYYYMMDD'}}
+            type=semver,pattern={{version}}
 
       - name: Join the architectures under the tags
         working-directory: ${{ runner.temp }}/digests
@@ -164,23 +202,41 @@ jobs:
             $(jq -cr '.tags | map("-t " + .) | join(" ")' <<<"$DOCKER_METADATA_OUTPUT_JSON") \
             $(printf "$IMAGE@sha256:%s " *)
 
-      - name: Show the result
-        run: docker buildx imagetools inspect "$IMAGE:latest"
+      - name: Digest of the joined image
+        id: digest
+        run: |
+          digest=$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{json .Manifest}}' | jq -r .digest)
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+          docker buildx imagetools inspect "$IMAGE@$digest"
 
-  # Only the newest dated images stay: `latest` and the four most recent builds (a month
-  # of weekly ones). This action understands multi-arch images, so it never deletes the
-  # per-architecture manifests a kept tag still points at — the generic "delete untagged
-  # versions" approach would break every multi-arch image.
+      - name: Attest the build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          push-to-registry: false
+
+      - name: Verify the attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: gh attestation verify "oci://$IMAGE@$DIGEST" --repo "$GITHUB_REPOSITORY"
+
+  # Only the newest dated images stay: `latest`, every release (X.Y.Z) and the four most
+  # recent builds (a month of weekly ones). This action understands multi-arch images and
+  # their attestations, so it never deletes the per-architecture manifests a kept tag
+  # still points at — the generic "delete untagged versions" approach would break every
+  # multi-arch image.
   cleanup:
     needs: publish
     runs-on: ubuntu-latest
     permissions:
       packages: write
     steps:
-      - uses: dataaxiom/ghcr-cleanup-action@v1
+      - uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1.3.0
         with:
           package: ${{ github.event.repository.name }}/agents
-          exclude-tags: latest
+          exclude-tags: latest,*.*.*
           keep-n-tagged: 4
           delete-untagged: true
           token: ${{ secrets.GITHUB_TOKEN }}
