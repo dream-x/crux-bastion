@@ -16,6 +16,9 @@ $ cx run claude "2+2"       # one-shot query, clean stdout, real exit code
 Close the lid, lose Wi-Fi, switch from LAN to LTE — the session keeps running on the host.
 Reconnect with the same command and you are back where you stopped.
 
+**[Try it on an iPad](examples/ipad.md)** — connect with Prompt over Mosh or SSH,
+dictate a task and resume the same session on a laptop.
+
 ## Why
 
 Running a coding agent over `ssh host 'docker exec -it …'` works until the link blinks. Then the
@@ -51,7 +54,8 @@ killed client. They do **not** survive a container restart, a stopped Docker VM 
 
 | where | needs |
 |---|---|
-| your machine | `fish`, `ssh`; `mosh` or `tssh` recommended (that is what survives roaming and sleep) |
+| laptop running `cx` | `fish`, `ssh`; `mosh` or `tssh` recommended (that is what survives roaming and sleep) |
+| [iPad](examples/ipad.md) | SSH or Mosh client, then run `lab-host` on the host |
 | container host | `docker`, `git`, `mosh-server` or `tsshd` to match, ssh access |
 | container | `tmux`, whichever agents you configure; `trz`/`tsz` for [file transfer](#file-transfer) |
 
